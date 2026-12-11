@@ -27,16 +27,17 @@ const createReturn = value => {
   }
 }
 
-const createIf = (condition, body, elseBody=null) => {
+const createIf = (condition, body, elseBody=null, line) => {
   return {
     type: IF_STMT,
     value: condition,
     left: body,
-    right: elseBody
+    right: elseBody,
+    line
   }
 }
 
-createFn = (name, params, body) => {
+const createFn = (name, params, body) => {
   return {
     type: FN_STMT,
     value: name,

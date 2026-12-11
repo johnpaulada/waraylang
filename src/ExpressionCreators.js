@@ -45,11 +45,12 @@ const createVariable = value => {
   }
 }
 
-const createCall = (value, args) => {
+const createCall = (value, args, line) => {
   return {
     type: CALL,
     value,
-    args
+    args,
+    line
   }
 }
 

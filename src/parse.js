@@ -52,6 +52,8 @@ const {
   createList
 } = require('./ExpressionCreators')
 
+const { VARIABLE } = require('./ExpressionTypes')
+
 const {
   createPrint,
   createExpr,
@@ -61,8 +63,8 @@ const {
 } = require('./StatementCreators')
 
 const parse = tokens => {
-  let start   = 0,
-      current = 0
+  let current = 0,
+      fnDepth = 0
 
   const peek     = () => tokens[current],
         previous = () => tokens[current - 1],
@@ -82,7 +84,8 @@ const parse = tokens => {
   const consume = (type, message) => {
     if (check(type)) return eat();
 
-    throw `"${message}" sa may linya: ${peek().line}.`;
+    // A missing token belongs to the line of the token before it, not to the next line (or EOF).
+    throw `"${message}" sa may linya: ${(previous() || peek()).line}.`;
   }
 
   const primary = () => {
@@ -93,12 +96,10 @@ const parse = tokens => {
     if (match(NUMBER, STRING)) return createLiteral(previous().literal)
 
     if (match(LEFT_PAREN)) {
-      const expr = expression();
-      if (match(RIGHT_PAREN)) {
-        return createGroup(expr)
-      } else {
-        throw new Error('May kulang nga ")".')
-      }
+      const expr = expression()
+      consume(RIGHT_PAREN, 'May kulang nga ")"')
+
+      return createGroup(expr)
     }
 
     if (match(LEFT_SQUARE)) {
@@ -112,9 +113,12 @@ const parse = tokens => {
 
       return createList(contents)
     }
+
+    throw `"Waray expression" sa may linya: ${peek().line}.`
   }
 
   const finishCall = (expr) => {
+    const line = previous().line
     const args = []
     if (!check(RIGHT_PAREN)) {
       do {
@@ -122,11 +126,9 @@ const parse = tokens => {
       } while (match(COMMA));
     }
 
-    if (match(RIGHT_PAREN)) {
-      return createCall(expr, args);
-    } else {
-      throw new Error("Expect ')' after arguments.")
-    }
+    consume(RIGHT_PAREN, 'May kulang nga ")"')
+
+    return createCall(expr, args, line)
   }
 
   const call = () => {
@@ -148,7 +150,7 @@ const parse = tokens => {
 
     if (match(MINUS, NOT)) {
       const operator = previous()
-      const right = primary()
+      const right = unary()
       expr = createUnary(operator, right)
     } else {
       expr = call()
@@ -157,14 +159,13 @@ const parse = tokens => {
     return expr
   }
 
+  // Right-associative: 2 ^ 3 ^ 2 is 2 ^ (3 ^ 2).
   const exponentiation = () => {
-    let expr = unary()
+    const expr = unary()
 
-    while (match(CARET)) {
+    if (match(CARET, STAR_STAR)) {
       const operator = previous()
-      const right = unary()
-
-      expr = createBinary(expr, operator, right)
+      return createBinary(expr, operator, exponentiation())
     }
 
     return expr
@@ -261,14 +262,15 @@ const parse = tokens => {
     return expr
   }
 
+  // Right-associative, and only a name can be assigned: a = b = 5 is a = (b = 5).
   const assignment = () => {
-    let expr = piping()
+    const expr = piping()
 
-    while (match(EQUAL)) {
+    if (match(EQUAL)) {
       const operator = previous()
-      const right = piping()
+      if (expr.type !== VARIABLE) throw `"Sayop nga pag-gamit." sa may linya: ${operator.line}.`
 
-      expr = createBinary(expr, operator, right)
+      return createBinary(expr, operator, assignment())
     }
 
     return expr
@@ -284,6 +286,7 @@ const parse = tokens => {
   }
 
   const returnStatement = () => {
+    if (fnDepth === 0) throw `"Waray hirimuon nga babalikan" sa may linya: ${previous().line}.`
     const expr = expression()
     consume(END, 'May kulang nga "tapos".')
 
@@ -298,19 +301,17 @@ const parse = tokens => {
   }
 
   const ifStatement = () => {
+    const line = previous().line
     const condition = expression()
     consume(COLON, 'May kulang nga ":"')
 
-    const body = bodyStatements(END)    
+    // kun c: S [kundire: T] tapos — one tapos closes the whole kun.
+    const body = bodyStatements(END, ELSE)
+    if (previous().type !== ELSE) return createIf(condition, body, null, line)
 
-    if (match(ELSE)) {
-      consume(COLON, 'May kulang nga ":"')
-      const elseBody = bodyStatements(END)
+    consume(COLON, 'May kulang nga ":"')
 
-      return createIf(condition, body, elseBody)
-    }
-
-    return createIf(condition, body)
+    return createIf(condition, body, bodyStatements(END), line)
   }
 
   const statement = () => {
@@ -321,14 +322,15 @@ const parse = tokens => {
     return expressionStatement()
   }
 
-  const bodyStatements = (ender) => {
+  // Parses statements until one of the enders, and consumes that ender.
+  const bodyStatements = (...enders) => {
     const statements = []
 
-    while (!check(ender) && !isAtEnd()) {
+    while (!enders.some(check) && !isAtEnd()) {
       statements.push(declaration())
     }
 
-    if (typeof ender !== 'undefined') consume(ender, 'May kulang nga panapos')
+    if (!match(...enders)) throw `"May kulang nga panapos" sa may linya: ${previous().line}.`
 
     return statements
   }
@@ -339,14 +341,19 @@ const parse = tokens => {
     const params = []
     if (!check(RIGHT_PAREN)) {
       do {
-        params.push(consume(IDENTIFIER, 'May kulang nga ngaran'))
+        const param = consume(IDENTIFIER, 'May kulang nga ngaran')
+        if (params.some(p => p.literal === param.literal)) throw `"Doble nga ngaran: ${param.literal}" sa may linya: ${param.line}.`
+        params.push(param)
       } while(match(COMMA))
     }
     consume(RIGHT_PAREN, `Waray ")" kahuman han mga ngaran`)
     consume(COLON, `May kulang nga ":"`)
-    const body = bodyStatements(END)
-
-    return createFn(functionName, params, body)
+    fnDepth++
+    try {
+      return createFn(functionName, params, bodyStatements(END))
+    } finally {
+      fnDepth--
+    }
   }
 
   const declaration = () => {

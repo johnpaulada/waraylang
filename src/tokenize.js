@@ -7,18 +7,14 @@ const {
   RIGHT_PAREN,
   LEFT_SQUARE, 
   RIGHT_SQUARE,
-  LEFT_BRACE,
-  RIGHT_BRACE,
   COMMA,
-  DOT,
+  SLASH,
   MINUS,
   PLUS,
-  SEMICOLON,
   POUND,
   STAR,
   STAR_STAR,
   EQUAL,
-  BANG,
   LESS,
   GREATER,
   BANG_EQUAL,
@@ -49,7 +45,7 @@ const tokenize = source => {
     const isAtEnd = () => current >= sourceLength
     const advance = () => source.charAt(current++)
     const peek = () => isAtEnd() ? '\0' : source.charAt(current)
-    const peekNext = () => current + 1 >= source.length() ? '\0' : source.charAt(current + 1)
+    const peekNext = () => current + 1 >= sourceLength ? '\0' : source.charAt(current + 1)
     const isDigit = c => c >= '0' && c <= '9'
     const isAlpha = c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
     const isAlphaNumeric = c => isAlpha(c) || isDigit(c);
@@ -68,6 +64,7 @@ const tokenize = source => {
     }
 
     const string = () => {
+      const startLine = line
       while (peek() != '"' && !isAtEnd()) {
         if (peek() == '\n') line++;
         advance();
@@ -75,8 +72,7 @@ const tokenize = source => {
   
       // Unterminated string.
       if (isAtEnd()) {
-        console.log(line, "Unterminated string.");
-        return;
+        throw `"Unterminated string." sa may linya: ${startLine}.`
       }
   
       // The closing ".
@@ -104,22 +100,14 @@ const tokenize = source => {
     const identifier = () => {
       while (isAlphaNumeric(peek())) advance();
       const text = source.substring(start, current);
-      addToken(text in reservedWords ? reservedWords[text] : IDENTIFIER, text);
+      addToken(Object.hasOwn(reservedWords, text) ? reservedWords[text] : IDENTIFIER, text);
     }
 
-    const doEqual = () => {
-      const nextToEqual = peek()
-      match(nextToEqual)
+    const doEqual = () => match('=') ? EQUAL_EQUAL : match('>') ? MAP : EQUAL
 
-      return nextToEqual === '=' ? EQUAL_EQUAL : nextToEqual === '>' ? MAP : EQUAL
-    }
+    const doGreater = () => match('=') ? GREATER_EQUAL : match('>') ? REDUCE : GREATER
 
-    const doGreater = () => {
-      const nextToEqual = peek()
-      match(nextToEqual)
-
-      return nextToEqual === '=' ? GREATER_EQUAL : nextToEqual === '>' ? REDUCE : GREATER
-    }
+    const unexpected = c => { throw `"Dafuq is this doing here: ${c}" sa may linya: ${line}.` }
 
     const scanToken = () => {
         const c = advance()
@@ -129,30 +117,27 @@ const tokenize = source => {
             case ')': addToken(RIGHT_PAREN); break;
             case '[': addToken(LEFT_SQUARE); break;
             case ']': addToken(RIGHT_SQUARE); break;
-            case '{': addToken(LEFT_BRACE); break;
-            case '}': addToken(RIGHT_BRACE); break;
             case ',': addToken(COMMA); break;
-            case '.': addToken(DOT); break;
+            case '/': addToken(SLASH); break;
             case '%': addToken(MODULO); break;
             case '-': addToken(match('>') ? FILTER : MINUS); break;
             case '+': addToken(match('+') ? PLUS_PLUS : PLUS); break;
             case ':': addToken(COLON); break;
-            case ';': addToken(SEMICOLON); break;
             case '^': addToken(CARET); break;
             case '*': addToken(match('*') ? STAR_STAR : STAR); break;
-            case '!': addToken(match('=') ? BANG_EQUAL : BANG); break;
+            case '!': if (match('=')) addToken(BANG_EQUAL); else unexpected(c); break;
             case '=': addToken(doEqual()); break;
             case '<': addToken(match('=') ? LESS_EQUAL : LESS); break;
             case '>': addToken(doGreater()); break;
-            case '|': if (match('>')) addToken(PIPE); break;
+            case '|': if (match('>')) addToken(PIPE); else unexpected(c); break;
             case '#': while (peek() != '\n' && !isAtEnd()) advance(); break;
-            case ' ': case '\r': case '\t': break;
+            case ' ': case '\r': case '\t': case '\f': case '\v': case '\u00A0': case '\uFEFF': break;
             case '\n': line++; break;
             case '"': string(); break;
             default:
               if (isDigit(c)) number();
               else if (isAlpha(c)) identifier();
-              else console.log("Dafuq is this doing here:", c);
+              else unexpected(c);
               break;
         }
     }

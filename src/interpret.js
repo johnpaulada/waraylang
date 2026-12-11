@@ -8,9 +8,7 @@ const {
   LIST
 } = require('./ExpressionTypes')
 
-const {
-  createList
-} = require('./ExpressionCreators')
+const { createList } = require('./ExpressionCreators')
 
 const {
   PRINT_STMT,
@@ -21,34 +19,18 @@ const {
 } = require('./StatementTypes')
 
 const {
-  LEFT_PAREN,
-  RIGHT_PAREN,
-  LEFT_BRACE,
-  RIGHT_BRACE,
-  COMMA,
-  DOT,
   MINUS,
   PLUS,
-  SEMICOLON,
-  POUND,
   STAR,
   STAR_STAR,
   CARET,
   EQUAL,
-  BANG,
   LESS,
   GREATER,
   BANG_EQUAL,
   EQUAL_EQUAL,
   LESS_EQUAL,
   GREATER_EQUAL,
-  STRING,
-  NUMBER,
-  IDENTIFIER,
-  NIL,
-  EOF,
-  COLON,
-  END,
   NOT,
   SLASH,
   AND,
@@ -61,425 +43,243 @@ const {
   PLUS_PLUS
 } = require('./TokenTypes')
 
-const MODE_INTERPRET = Symbol.for('interpret'),
-      MODE_TRANSPILE = Symbol.for('transpile')
+const globals = require('./global')
 
-const LANG_WARAY   = Symbol.for('waray'),
-      LANG_TAGALOG = Symbol.for('tagalog')
+const isObject   = value => value !== null && typeof value === 'object'
+const isCallable = value => isObject(value) && 'call' in value
+const isList     = value => isObject(value) && value.type == LIST
+const isReturn   = value => isObject(value) && value.type == RETURN_STMT
+const isNumber   = value => typeof value === 'number'
+const isString   = value => typeof value === 'string'
+const isBoolean  = value => typeof value === 'boolean'
+const eitherType = (value, ...typeCheckers) => typeCheckers.some(typeChecker => typeChecker(value))
+const ofType     = (typeChecker, ...values) => values.every(value => typeChecker(value))
+const evaluate   = (node, state) => expressionVisitors[node.type](node, state)
+// ponytail: stack overflow is the only host error expected here; anything else still shows its JS text.
+const withLine   = (line, e) => String(e).startsWith('May sayop ka ha linya') ? e
+  : `May sayop ka ha linya ${line}: ${e instanceof RangeError ? 'Sobra kadamo nga tawag (stack overflow).' : e}`
+const display    = value =>
+  value === null || value === undefined ? "waray" :
+  value === true ? "tuod" :
+  value === false ? "buwa" :
+  isList(value) ? value.value.map(display) :
+  isCallable(value) ? "<hirimuon>" :
+  value
 
-var interpretConfig = {
-  mode: null,
-  lang: null
-}
-
-const padWithQuotes = literal => typeof literal === 'string' ? `"${literal}"` : literal
-
-const createTranspileDS = (op, value) => ({op, value})
-
-const expressionReducers = {
-  [MODE_INTERPRET]: {
-    'literal': node => node.value
-  },
-  [MODE_TRANSPILE]: {
-    'literal': node => {
-      if (typeof node.value === 'string') return `"${node.value}"`
-
-      return node.value
+// Globals are plain JS functions: hand them arrays instead of LIST nodes, and wrap arrays they return.
+const toJs     = value => isList(value) ? value.value.map(toJs) : value
+const toWaray  = value => Array.isArray(value) ? createList(value.map(toWaray)) : value
+const globalScope = Object.create(null)
+for (const [name, fn] of Object.entries(globals)) {
+  globalScope[name] = {
+    call: args => {
+      try {
+        return toWaray(fn(...args.map(toJs)))
+      } catch {
+        throw `Sayop nga pag-gamit han "${name}".`
+      }
     }
   }
 }
 
-const binaryReducers = {
-  [MODE_INTERPRET]: {
-    'plus': [
-      (left, right) => left + right
-    ],
-    'minus': [
-      (left, right) => left - right
-    ],
-    'star': [
-      (left, right) => left * right,
-      (left, right) => right.repeat(left),
-      (left, right) => left.repeat(right)
-    ],
-    'plus_plus': [
-      (left, right) => createList(left.value.concat(right.value))
-    ]
-  },
-  [MODE_TRANSPILE]: {
-    'plus': [
-      (left, right) => createTranspileDS('plus', `${padWithQuotes(left)} + ${padWithQuotes(right)}`)
-    ],
-    'minus': [
-      (left, right) => createTranspileDS('minus', `${left} - ${right}`)
-    ],
-    'star': [
-      (left, right) => createTranspileDS('star', `${padWithQuotes(left)} * ${padWithQuotes(right)}`),
-      (left, right) => createTranspileDS('star', `${padWithQuotes(right)}.repeat(${left})`),
-      (left, right) => createTranspileDS('star', `${padWithQuotes(left)}.repeat(${right})`)
-    ],
-    'plus_plus': [
-      (left, right) => createTranspileDS('plus_plus', `[${left.value}].concat([${right.value}])`)
-    ]
-  }
+const numeric = (op, message) => (left, right) => {
+  if (ofType(isNumber, left, right)) return op(left, right)
+  throw message
 }
-
-const stmtReducers = {
-  [MODE_INTERPRET]: {
-    'print': [
-      value => value
-    ]
-  },
-  [MODE_TRANSPILE]: {
-    'print': [
-      result => {
-        if (isList(result) && Array.isArray(result.value)) return `console.log([${result.value}]);`
-        if (hasValue(result)) return `console.log(${result.value});`
-        return `console.log(${result});`
-      }
-    ]
-  }
-}
-
-const isIdentifier      = value => value !== null && typeof value === 'object' && 'type' in value && value.type == IDENTIFIER
-const isCallable        = value => typeof value === 'object' && 'call' in value
-const isList            = value => typeof value === 'object' && 'type' in value && value.type == LIST
-const getValue          = (state, value) => isIdentifier(value) ? state[value.literal] : value
-const hasValue          = value => value !== null && typeof value === 'object' && 'value' in value
-const createTypeChecker = type => (value) => typeof value === type
-const isNumber          = createTypeChecker('number')
-const isString          = createTypeChecker('string')
-const isBoolean         = createTypeChecker('boolean')
-const eitherType        = (value, ...typeCheckers) => typeCheckers.some(typeChecker => typeChecker(value))
-const ofType            = (typeChecker, ...values) => values.every(value => typeChecker(value))
-const allPairs          = (pairs) => pairs.every(pair => pair[1](pair[0]))
-const somePairs         = (pairs) => pairs.some(pair => pair[1](pair[0]))
 
 const binaryOps = {
-  [PIPE]: (left, right, state) => {
-    if (isCallable(right)) {
-      return right.call([left])
-    } else {
-      throw "Sayop nga pag-gamit."
-    }
+  [PIPE]: (left, right) => {
+    if (isCallable(right)) return right.call([left])
+    throw "Sayop nga pag-gamit."
   },
-  [MAP]: (left, right, state) => {
+  [MAP]: (left, right) => {
     if (isList(left) && isCallable(right)) {
-      return createList(left.value.map((x, i, a) => right.call([x, i, a])))
-    } else {
-      throw "Sayop nga pag-gamit."
+      return createList(left.value.map((x, i) => right.call([x, i, left])))
     }
+    throw "Sayop nga pag-gamit."
   },
-  [REDUCE]: (left, right, state) => {
+  [REDUCE]: (left, right) => {
+    if (isList(left) && left.value.length > 0 && isCallable(right)) {
+      return left.value.reduce((acc, x, i) => right.call([acc, x, i, left]))
+    }
+    throw "Sayop nga pag-gamit."
+  },
+  [FILTER]: (left, right) => {
     if (isList(left) && isCallable(right)) {
-      return left.value.reduce((acc, x, i, a) => right.call([acc, x, i, a]))
-    } else {
-      throw "Sayop nga pag-gamit."
+      return createList(left.value.filter((x, i) => right.call([x, i, left]) === true))
     }
+    throw "Sayop nga pag-gamit."
   },
-  [FILTER]: (left, right, state) => {
-    if (isList(left) && isCallable(right)) {
-      return createList(left.value.filter((x, i, a) => right.call([x, i, a]) === "tuod" ))
-    } else {
-      throw "Sayop nga pag-gamit."
-    }
+  [PLUS]: (left, right) => {
+    // TODO: [1, 2, 3] + 5 => [6, 7, 8]
+    if (eitherType(left, isNumber, isString) && eitherType(right, isNumber, isString)) return left + right
+    throw "Sayop nga pag-dugang."
   },
-  [PLUS]: (left, right, state) => {
-    if (eitherType(left, isNumber, isString) && eitherType(right, isNumber, isString)) {
-      return binaryReducers[interpretConfig.mode]['plus'][0](left, right)
-    } else if (ofType(isList, left, right)) {
-      // TODO: [1, 2, 3] + 5 => [6, 7, 8]
-    } else {
-      throw "Sayop nga pag-dugang."
-    }
+  [PLUS_PLUS]: (left, right) => {
+    if (ofType(isList, left, right)) return createList(left.value.concat(right.value))
+    throw "Sayop nga pag-dugang."
   },
-  [PLUS_PLUS]: (left, right, state) => {
-    if (ofType(isList, left, right)) {
-      return binaryReducers[interpretConfig.mode]['plus_plus'][0](left, right)
-    } else {
-      throw "Sayop nga pag-dugang."
-    }
-  },
-  [MINUS]: (left, right, state) => {
-    if (ofType(isNumber, left, right)) {
-      return binaryReducers[interpretConfig.mode]['minus'][0](left, right)
-    } else {
-      throw "Dire pwede mag-iban dire numero."
-    }
-  },
-  [STAR]: (left, right, state) => {
+  [MINUS]: numeric((left, right) => left - right, "Dire pwede mag-iban dire numero."),
+  [STAR]: (left, right) => {
     // TODO: [1, 2, 3] * 2 => [2, 4, 6]
+    if (ofType(isNumber, left, right)) return left * right
+    const isCount = n => Number.isInteger(n) && n >= 0
+    if (isCount(left) && isString(right)) return right.repeat(left)
+    if (isString(left) && isCount(right)) return left.repeat(right)
+    throw "Sayop nga pag multiply."
+  },
+  [SLASH]: numeric((left, right) => left / right, "Sayop nga pag divide."),
+  [MODULO]: numeric((left, right) => left % right, "Sayop nga pag modulo."),
+  [STAR_STAR]: numeric(Math.pow, "Sayop nga pag exponent."),
+  [CARET]: numeric(Math.pow, "Sayop nga pag exponent."),
+  [EQUAL_EQUAL]: (left, right) => left === right,
+  [BANG_EQUAL]: (left, right) => left !== right,
+  [LESS]: numeric((left, right) => left < right, "Sayop."),
+  [GREATER]: numeric((left, right) => left > right, "Sayop."),
+  [LESS_EQUAL]: numeric((left, right) => left <= right, "Sayop."),
+  [GREATER_EQUAL]: numeric((left, right) => left >= right, "Sayop."),
+  [EQUAL]: (name, right, state) => {
+    if (Object.hasOwn(state, name)) throw `Mayda na "${name}".`
 
-    if (ofType(isNumber, left, right)) {
-      return binaryReducers[interpretConfig.mode]['star'][0](left, right)
-    } else if (allPairs([[left, isNumber], [right, isString]])) {
-      return binaryReducers[interpretConfig.mode]['star'][1](left, right)
-    } else if (allPairs([[left, isString], [right, isNumber]])) {
-      return binaryReducers[interpretConfig.mode]['star'][2](left, right)
-    } else {
-      throw "Sayop nga pag multiply."
-    }
-  },
-  [SLASH]: (left, right, state) => {
-    if (ofType(isNumber, left, right)) {
-      return left / right
-    } else {
-      throw "Sayop nga pag divide."
-    }
-  },
-  [MODULO]: (left, right, state) => {
-    if (ofType(isNumber, left, right)) {
-      return left % right
-    } else {
-      throw "Sayop nga pag modulo."
-    }
-  },
-  [STAR_STAR]: (left, right, state) => {
-    if (ofType(isNumber, left, right)) {
-      return Math.pow(left, right)
-    } else {
-      throw "Sayop nga pag exponent."
-    }
-  },
-  [CARET]: (left, right, state) => {
-    if (ofType(isNumber, left, right)) {
-      return Math.pow(left, right)
-    } else {
-      throw "Sayop nga pag exponent."
-    }
-  },
-  [AND]: (left, right) => {
-    if (ofType(isBoolean, left, right)) {
-      return left && right
-    } else {
-      throw "Syntax error."
-    }
-  },
-  [OR]: (left, right) => {
-    if (ofType(isBoolean, left, right)) {
-      return left || right
-    } else {
-      throw "Sayop."
-    }
-  },
-  [EQUAL_EQUAL]: (left, right) => {
-    return left === right
-  },
-  [BANG_EQUAL]: (left, right) => {
-    return left !== right
-  },
-  [LESS]: (left, right) => {
-    if (ofType(isNumber, left, right)) {
-      return left < right
-    } else {
-      throw "Sayop."
-    }
-  },
-  [GREATER]: (left, right) => {
-    if (ofType(isNumber, left, right)) {
-      return left > right
-    } else {
-      throw "Sayop."
-    }
-  },
-  [LESS_EQUAL]: (left, right) => {
-    if (ofType(isNumber, left, right)) {
-      return left <= right
-    } else {
-      throw "Sayop."
-    }
-  },
-  [GREATER_EQUAL]: (left, right) => {
-    if (ofType(isNumber, left, right)) {
-      return left >= right
-    } else {
-      throw "Sayop."
-    }
-  },
-  [EQUAL]: (left, right, state) => {
-    if (left.literal in state) {
-      throw `Mayda na "${left.literal}".`
-    } else {
-      state[left.literal] = right
-    }
-
+    state[name] = right
     return right
   }
 }
 
 const unaryOps = {
   [NOT]: value => {
-    if (somePairs([[value, isBoolean], [value, isNumber]])) {
-      return !value
-    } else {
-      throw "Sayop."
-    }
+    if (eitherType(value, isBoolean, isNumber)) return !value
+    throw "Sayop."
   },
   [MINUS]: value => {
-    if (isNumber(value)) {
-      return -value
-    } else {
-      throw "Sayop."
-    }
+    if (isNumber(value)) return -value
+    throw "Sayop."
   }
+}
+
+const requireBoolean = value => {
+  if (!isBoolean(value)) throw "Sayop."
+  return value
 }
 
 const expressionVisitors = {
   [BINARY]: (node, state) => {
+    const type = node.value.type
     try {
-      const left = expressionVisitors[node.left.type](node.left, state)
-      const right = expressionVisitors[node.right.type](node.right, state)
-      const leftValue = getValue(state, left)
-      const rightValue = getValue(state, right)
+      // The parser guarantees the target of "=" is a VARIABLE node: assign to its name, don't evaluate it.
+      if (type == EQUAL) return binaryOps[EQUAL](node.left.value.literal, evaluate(node.right, state), state)
 
-      if (isIdentifier(left) && node.value.type == EQUAL) {
-        return binaryOps[node.value.type](left, right, state)
+      // ngan / o short-circuit: the right side only runs when the left side doesn't decide the result.
+      if (type == AND || type == OR) {
+        const left = requireBoolean(evaluate(node.left, state))
+        if (left === (type == OR)) return left
+        return requireBoolean(evaluate(node.right, state))
       }
-      else if (node.value.type in binaryOps) {
-        return binaryOps[node.value.type](leftValue, rightValue, state)
-      } else {
-        throw `Sayop nga operasyon.`
-      }
+
+      const left = evaluate(node.left, state)
+      const right = evaluate(node.right, state)
+
+      if (type in binaryOps) return binaryOps[type](left, right, state)
+      throw `Sayop nga operasyon.`
     } catch(e) {
-      throw `May sayop ka ha linya ${node.value.line}: ${e}.`
+      throw withLine(node.value.line, e)
     }
   },
   [UNARY]: (node, state) => {
     try {
-      const right = expressionVisitors[node.right.type](node.right)
-      const rightValue = getValue(state, value)
+      const right = evaluate(node.right, state)
 
-      if (node.value.type in unaryOps) {
-        return unaryOps[node.value.type](rightValue, state)
-      } else {
-        throw `May sayop ka ha linya ${node.value.line}.`
-      }
+      if (node.value.type in unaryOps) return unaryOps[node.value.type](right)
+      throw `Sayop nga operasyon.`
     } catch(e) {
-      throw `May sayop ka ha linya ${node.value.line}.`
+      throw withLine(node.value.line, e)
     }
-
   },
   [CALL]: (node, state) => {
-    const functionName = node.value.value.literal
+    try {
+      const functionName = node.value.type == VARIABLE ? node.value.value.literal : ''
+      const callee = evaluate(node.value, state)
 
-    if (!(functionName in state)) throw `Waray butang nga an ngaran "${functionName}"`
-    if (!(typeof state[functionName] === 'object') || !("call" in state[functionName])) throw `Diri hirimuon it "${functionName}"`
-    const functionValue = state[functionName].call(node.args, state)
+      if (!isCallable(callee)) throw functionName ? `Diri hirimuon it "${functionName}"` : 'Diri hirimuon.'
 
-    return functionValue
+      return callee.call(node.args.map(arg => evaluate(arg, state)))
+    } catch(e) {
+      throw withLine(node.line, e)
+    }
   },
-  [LIST]: (node, state) => {
-    const contents = node.value.map(content => {
-      const result = expressionVisitors[content.type](content, state)
-      if (isIdentifier(result)) return state[result.literal]
+  [LIST]: (node, state) => createList(node.value.map(content => evaluate(content, state))),
+  [VARIABLE]: (node, state) => {
+    const name = node.value.literal
+    // `in` walks the scope chain, so a name assigned waray (null) still counts as declared.
+    if (!(name in state)) throw withLine(node.value.line, `Waray butang nga an ngaran "${name}"`)
 
-      return result
-    })
-    return {type: LIST, value: contents}
+    return state[name]
   },
-  [VARIABLE]: node => node.value,
-  [LITERAL]: node => expressionReducers[interpretConfig.mode]['literal'](node),
-  [GROUP]: (node, state) => expressionVisitors[node.value.type](node.value, state)
+  [LITERAL]: node => node.value,
+  [GROUP]: (node, state) => evaluate(node.value, state)
+}
+
+// Runs statements in order and stops at the first `balik`, handing its marker up so enclosing blocks stop too.
+const runBlock = (statements, state) => {
+  for (const statement of statements) {
+    const result = statementVisitors[statement.type](statement, state)
+    if (isReturn(result)) return result
+  }
+
+  return null
 }
 
 const statementVisitors = {
   [PRINT_STMT]: (statement, state) => {
-    // TODO: Create filters for type simplification e.g. {type: LIST, value} to "value"
-    const result = expressionVisitors[statement.value.type](statement.value, state)
-
-    if (interpretConfig.mode === MODE_TRANSPILE) {
-      return stmtReducers[MODE_TRANSPILE]['print'][0](result)
-    }
-
-    const evaluatedResult = isIdentifier(result) && result.literal in state ? state[result.literal] : isIdentifier(result) ? undefined : result
-    const filteredResult = evaluatedResult === null || evaluatedResult === undefined ? "waray" : evaluatedResult === true ? "tuod" : evaluatedResult === false ? "buwa" : evaluatedResult
-    const convertedResult = isList(filteredResult) ? filteredResult.value : filteredResult
-
-    console.log(convertedResult)
+    console.log(display(evaluate(statement.value, state)))
   },
-  [EXPR_STMT]: (statement, state) => {
-    return expressionVisitors[statement.value.type](statement.value, state)
-  },
+  [EXPR_STMT]: (statement, state) => evaluate(statement.value, state),
   [IF_STMT]: (statement, state) => {
-    const condition = expressionVisitors[statement.value.type](statement.value, state)
+    let condition
+    try {
+      condition = requireBoolean(evaluate(statement.value, state))
+    } catch(e) {
+      throw withLine(statement.line, e)
+    }
+    const branch = condition ? statement.left : statement.right
 
-    return condition === true
-      ? statement.left.reduce((acc, val) => {
-        const result = statementVisitors[val.type](val, state)
-        if (val.type == RETURN_STMT) return val
-      }, null)
-      : statement.right && statement.right.reduce((acc, val) => {
-        const result = statementVisitors[val.type](val, state)
-        if (val.type == RETURN_STMT) return val
-      }, null)
+    return branch ? runBlock(branch, state) : null
   },
   [FN_STMT]: (statement, state) => {
     createCallable(statement, state)
   },
-  [RETURN_STMT]: (statement, state) => {
-    const result = expressionVisitors[statement.value.type](statement.value, state)
-    const evaluatedValue = isIdentifier(result) && result.literal in state ? state[result.literal] : isIdentifier(result) ? undefined : result
-    const filteredResult = evaluatedValue === null || evaluatedValue === undefined ? "waray" : evaluatedValue === true ? "tuod" : evaluatedValue === false ? "buwa" : evaluatedValue
-
-    return filteredResult
-  }
+  [RETURN_STMT]: (statement, state) => ({type: RETURN_STMT, value: evaluate(statement.value, state)})
 }
 
 const createCallable = (statement, state) => {
-  if (statement.value.literal in state) {
-    throw `Mayda na hirimuon nga "${statement.value.literal}"`
+  if (Object.hasOwn(state, statement.value.literal)) {
+    throw withLine(statement.value.line, `Mayda na hirimuon nga "${statement.value.literal}"`)
   }
 
-  const fnCall = (args, stt) => {
-    const evaluatedArgs = args.reduce((acc, arg) => {
-      if (typeof arg !== 'object') {
-        return [...acc, arg]
-      } else if ('type' in arg) {
-        return [...acc, expressionVisitors[arg.type](arg, stt)]
-      } else {
-        return acc
-      }
-    }, [])
+  // Lexical scope: each call gets a fresh scope chained to the one the function was defined in,
+  // so locals can shadow outer names and a caller's variables never leak in. Missing args are waray.
+  const fnCall = args => {
+    const fnState = Object.create(state)
+    statement.params.forEach((param, index) => {
+      fnState[param.literal] = index < args.length ? args[index] : null
+    })
 
-    const argState = evaluatedArgs.reduce((acc, arg, index) => {
-      if (!(index in statement.params)) return acc
-      return Object.assign({}, acc, {[statement.params[index].literal]: arg})
-    }, {})
+    const result = runBlock(statement.body, fnState)
 
-    const fnState = Object.assign({}, stt, argState)
-
-    return statement.body.reduce((acc, st) => {
-      if (acc === undefined || acc === null) {
-        const result = statementVisitors[st.type](st, fnState)
-        return st.type == RETURN_STMT ? result : typeof result !== 'undefined' && result !== null && result.type == RETURN_STMT ? statementVisitors[result.type](result, fnState) : acc
-      } else {
-        return acc
-      }
-    }, null)
+    return result ? result.value : null
   }
 
-  state[statement.value.literal] = {
-    call: fnCall
-  }
+  state[statement.value.literal] = { call: fnCall }
 
   return state[statement.value.literal]
 }
 
-const interpret = (mode=MODE_INTERPRET, lang=LANG_WARAY) => statements => {
-  const state = {}
-  let transpiled = ""
-  interpretConfig = {mode, lang}
+const interpret = statements => {
+  const state = Object.create(globalScope)
 
   try {
-    for (statement of statements) {
-      if (interpretConfig.mode === MODE_INTERPRET) {
-        statementVisitors[statement.type](statement, state)
-      } else if (interpretConfig.mode === MODE_TRANSPILE) {
-        return statementVisitors[statement.type](statement, state)
-      }
-    }
-
-    return interpretConfig.mode === MODE_INTERPRET ? 0 : transpiled
+    runBlock(statements, state)
+    return 0
   } catch(e) {
     console.log(e)
     return -1
